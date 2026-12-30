@@ -1,5 +1,5 @@
 // 앱 화면 파일만 저장해 두고, 책 검색·글자 인식 자료는 인터넷에서 받는다.
-const VERSION = 'chaekgalpi-v1.13.0';
+const VERSION = 'chaekgalpi-v1.14.0';
 self.addEventListener('notificationclick', e => {
   e.notification.close();
   e.waitUntil(self.clients.matchAll({ type: 'window' }).then(cs => cs.length ? cs[0].focus() : self.clients.openWindow('./')));

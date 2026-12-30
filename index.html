@@ -23,7 +23,10 @@ header.top h1{font-size:20px;margin:0}
 .tabs{display:flex;gap:22px;overflow-x:auto;padding:8px 18px 0;border-bottom:1px solid var(--line);scrollbar-width:none}
 .tabs button{background:none;border:0;padding:10px 0;font-size:17px;color:#999;white-space:nowrap;border-bottom:3px solid transparent}
 .tabs button.on{color:var(--ink);font-weight:700;border-color:var(--accent)}
-.sortbar{display:flex;justify-content:flex-end;padding:10px 18px}
+.sortbar{display:flex;align-items:center;gap:10px;padding:10px 18px}
+.sortbar #year{appearance:none;-webkit-appearance:none;flex:none;font-size:20px;font-weight:700;padding:4px 24px 4px 0;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='8'%3E%3Cpath d='M0 0h14L7 8z' fill='%23e86a6a'/%3E%3C/svg%3E") no-repeat right center}
+.sortbar #year[hidden]{display:none}
+.sortbar #sort{margin-left:auto;min-width:0}
 .sortbar select{border:0;background:none;font-size:15px;color:var(--ink);padding-right:4px}
 .item{display:flex;gap:16px;padding:16px 18px;border-bottom:1px solid var(--line);cursor:pointer}
 .cover{width:84px;height:120px;flex:none;border-radius:4px;object-fit:cover;box-shadow:0 1px 4px rgba(0,0,0,.18);background:#f3f3f3}
@@ -160,6 +163,7 @@ textarea{width:100%;min-height:160px;scroll-margin-top:70px;border:1px solid #dd
     <nav class="tabs" id="tabs"></nav>
     <div id="wantPanel"></div>
     <div class="sortbar">
+      <select id="year" aria-label="읽은 연도" hidden></select>
       <select id="sort" aria-label="정렬">
         <option value="saved">최신 저장일순</option>
         <option value="title">제목순</option>
@@ -313,6 +317,7 @@ const KEY = 'chaekgalpi.v1';
 const STATUS = { read: '읽은 책', reading: '읽고 있는 책', want: '읽고 싶은 책' };
 let books = load();
 let filter = 'all';
+let year = '';             // 읽은 연도: '' 전체 · '2026' · 'none' 날짜 없음
 let currentId = null;      // 열린 책
 let editingQuote = null;   // 수정 중인 문장 id
 // 화면이 GitHub Pages에 있으면 검색 서버는 Cloudflare 주소로, 아니면 같은 주소로
@@ -357,12 +362,26 @@ function renderTabs() {
   $('#tabs').innerHTML = [['all', '전체'], ['read', '읽은 책'], ['reading', '읽고 있는 책'], ['want', '읽고 싶은 책'], ['buy', '소장할 책'], ['loan', '대출 중']]
     .map(([k, l]) => `<button data-f="${k}" class="${filter === k ? 'on' : ''}">${l} (${n(k)})</button>`).join('');
 }
+// 연도별 읽은 권수: 읽은 책을 다 읽은 날짜의 연도로 센다
+const readYear = b => /^\d{4}/.test(b.end || '') ? b.end.slice(0, 4) : 'none';
+function renderYears() {
+  const cnt = {}, read = books.filter(b => b.status === 'read');
+  read.forEach(b => { const y = readYear(b); cnt[y] = (cnt[y] || 0) + 1; });
+  if (!cnt[year]) year = '';
+  const years = Object.keys(cnt).filter(y => y !== 'none').sort().reverse();
+  const el = $('#year');
+  el.hidden = !read.length || !['all', 'read'].includes(filter);
+  el.innerHTML = [['', filter === 'all' ? '연도별 보기' : `전체 (${read.length})`], ...years.map(y => [y, `${y}년 (${cnt[y]})`]), ...(cnt.none ? [['none', `날짜 없음 (${cnt.none})`]] : [])]
+    .map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
+  el.value = year;
+}
 function renderList() {
-  renderTabs(); renderBanner(); if (!availBusy) renderWantPanel();
+  renderTabs(); renderYears(); renderBanner(); if (!availBusy) renderWantPanel();
   const sort = $('#sort').value;
   let arr = books.filter(b => inFilter(b, filter));
+  if (year) arr = arr.filter(b => b.status === 'read' && readYear(b) === year);
   // 다 읽은 날짜순: 다 읽은 날짜가 있는 책만, 그 날짜 순서로
-  const byEnd = sort === 'end' || sort === 'endOld';
+  const byEnd = year !== 'none' && (sort === 'end' || sort === 'endOld');
   const noEnd = byEnd ? arr.filter(b => !b.end).length : 0;
   if (byEnd) arr = arr.filter(b => b.end);
   const cmp = {
@@ -398,7 +417,8 @@ function renderList() {
       </div></article>`;
   }).join('');
 }
-$('#tabs').onclick = e => { const f = e.target.closest('button')?.dataset.f; if (f) { filter = f; renderList(); } };
+$('#tabs').onclick = e => { const f = e.target.closest('button')?.dataset.f; if (f) { filter = f; year = ''; renderList(); } };
+$('#year').onchange = () => { year = $('#year').value; if (year) filter = 'read'; renderList(); };   // 전체 탭에서 고르면 읽은 책으로
 $('#sort').onchange = () => { localStorage.setItem(KEY + '.sort', $('#sort').value); renderList(); };
 $('#sort').value = localStorage.getItem(KEY + '.sort') || 'saved';
 $('#list').onclick = e => {
