@@ -28,6 +28,13 @@ header.top h1{font-size:20px;margin:0}
 .sortbar #year[hidden]{display:none}
 .sortbar #sort{margin-left:auto;min-width:0}
 .sortbar select{border:0;background:none;font-size:15px;color:var(--ink);padding-right:4px}
+.seg.vseg{margin:0 18px 12px}.seg.vseg[hidden]{display:none}
+.stack{display:flex;flex-direction:column;align-items:center;justify-content:flex-end;min-height:calc(100vh - 330px);padding:10px 18px 0}
+.stack .say{border:2px solid var(--accent);border-radius:18px;padding:8px 18px;font-size:16px;font-weight:600;text-align:center;margin-bottom:8px}
+.stack .say small{display:block;font-weight:400;font-size:12px;color:var(--sub)}
+.stack svg{display:block;margin-bottom:-2px}
+.spine{display:block;border:0;border-radius:5px;padding:0 14px;font-size:14px;color:#2b2b2b;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:inset 8px 0 0 rgba(0,0,0,.07),inset -8px 0 0 rgba(255,255,255,.28),inset 0 -1px 0 rgba(0,0,0,.14)}
+.floor{width:100%;height:4px;border-radius:2px;background:#e4dcd6}
 .item{display:flex;gap:16px;padding:16px 18px;border-bottom:1px solid var(--line);cursor:pointer}
 .cover{width:84px;height:120px;flex:none;border-radius:4px;object-fit:cover;box-shadow:0 1px 4px rgba(0,0,0,.18);background:#f3f3f3}
 .cover.ph{display:flex;align-items:center;justify-content:center;text-align:center;font-size:12px;color:#777;padding:6px;overflow:hidden;background:linear-gradient(135deg,#fbe9e7,#f3f1ee)}
@@ -172,6 +179,7 @@ textarea{width:100%;min-height:160px;scroll-margin-top:70px;border:1px solid #dd
         <option value="endOld">다 읽은 날짜순 (오래된)</option>
       </select>
     </div>
+    <div class="seg vseg" id="viewSeg" hidden><button data-v="stack">쌓아보기</button><button data-v="list">리스트형 보기</button></div>
     <main id="list"></main>
   </div>
   <div id="quotesView" hidden>
@@ -375,13 +383,62 @@ function renderYears() {
     .map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
   el.value = year;
 }
+/* 쌓아보기: 읽은 책을 책등으로 쌓는다. 두께는 쪽수로 어림(쪽당 0.06mm + 표지 1mm), 쪽수를 모르면 300쪽으로 */
+const inStack = () => filter === 'read' && setting('view') === 'stack';
+const thickMm = b => (b.pageCount || 300) * 0.06 + 1;
+const SPINES = ['#f6a5a0', '#f8cf7f', '#a9d3b5', '#a8c8ea', '#cdb7e6', '#f4b8cf', '#c9d58f', '#e9c3a0', '#9fd4d3'];
+function stackHTML(arr) {
+  // 먼저 읽은 책이 아래, 최근에 읽은 책이 위
+  const pile = arr.slice().sort((a, b) => (b.end || '').localeCompare(a.end || '') || b.savedAt - a.savedAt);
+  const cm = pile.reduce((s, b) => s + thickMm(b), 0) / 10, unknown = pile.filter(b => !b.pageCount).length;
+  let prev = -1;
+  const rows = pile.map(b => {
+    let h = 0; for (const c of String(b.isbn || b.title)) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+    let c = h % SPINES.length; if (c === prev) c = (c + 1) % SPINES.length; prev = c;
+    const px = Math.round(Math.min(90, Math.max(26, thickMm(b) * 1.7)));
+    return `<button class="spine" data-id="${esc(b.id)}" style="height:${px}px;line-height:${px}px;width:${64 + (h >>> 4) % 22}%;background:${SPINES[c]};transform:translateX(${(h >>> 9) % 17 - 8}px)">${esc(b.title)}</button>`;
+  }).join('');
+  return `<div class="stack"><div class="say">${pile.length}권 · 약 ${cm.toFixed(1)}cm${unknown ? `<small>쪽수를 모르는 ${unknown}권은 300쪽으로 계산했어요</small>` : ''}</div>
+    <svg width="44" height="58" viewBox="0 0 44 58" aria-hidden="true"><path d="M6 6a4 4 0 0 1 4-4h24a4 4 0 0 1 4 4v50L22 46 6 56z" fill="#f5b400"/><circle cx="16" cy="20" r="2.2" fill="#333"/><circle cx="28" cy="20" r="2.2" fill="#333"/><path d="M17 27q5 5 10 0" fill="none" stroke="#333" stroke-width="2" stroke-linecap="round"/></svg>
+    ${rows}<div class="floor"></div></div>`;
+}
+// 쪽수가 빈 읽은 책은 국립중앙도서관에서 채운다. 없던 책은 30일 뒤에 다시 찾는다
+let pagesBusy = false;
+const pagesSeen = new Set();
+async function fillPages() {
+  if (pagesBusy || !serverKeys.nl) return;
+  let tried = {}; try { tried = JSON.parse(setting('pagesTried', '{}')) || {}; } catch { }
+  const todo = books.filter(b => b.status === 'read' && !b.pageCount && isbn13(b.isbn) && !pagesSeen.has(b.isbn) && !(Date.now() - tried[b.isbn] < 30 * 864e5));
+  if (!todo.length) return;
+  pagesBusy = true;
+  let got = 0;
+  const work = async () => {
+    for (let t; (t = todo.shift());) {
+      pagesSeen.add(t.isbn);
+      try {
+        const r = await fetch(`${API}nl?isbn=${isbn13(t.isbn)}&page_size=1`);
+        if (!r.ok) continue;
+        const d = (await r.json()).docs?.[0], n = d ? normalizeNl(d).pageCount : 0, b = book(t.id);
+        if (!n) tried[t.isbn] = Date.now();
+        else if (b && !b.pageCount) { b.pageCount = n; got++; }
+      } catch { }   // 연결이 안 되면 다음에 앱을 열 때 다시
+    }
+  };
+  try { await Promise.all([work(), work(), work(), work()]); setSetting('pagesTried', JSON.stringify(tried)); if (got) save(); }
+  finally { pagesBusy = false; }
+  if (got && inStack()) renderList();
+}
 function renderList() {
-  renderTabs(); renderYears(); renderBanner(); if (!availBusy) renderWantPanel();
+  renderTabs(); renderYears();
+  const stacked = inStack();
+  $('#viewSeg').hidden = $('#year').hidden; $('#sort').hidden = stacked;
+  document.querySelectorAll('#viewSeg button').forEach(x => x.classList.toggle('on', (x.dataset.v === 'stack') === stacked));
+  renderBanner(); if (!availBusy) renderWantPanel();
   const sort = $('#sort').value;
   let arr = books.filter(b => inFilter(b, filter));
   if (year) arr = arr.filter(b => b.status === 'read' && readYear(b) === year);
   // 다 읽은 날짜순: 다 읽은 날짜가 있는 책만, 그 날짜 순서로
-  const byEnd = year !== 'none' && (sort === 'end' || sort === 'endOld');
+  const byEnd = !stacked && year !== 'none' && (sort === 'end' || sort === 'endOld');
   const noEnd = byEnd ? arr.filter(b => !b.end).length : 0;
   if (byEnd) arr = arr.filter(b => b.end);
   const cmp = {
@@ -397,6 +454,7 @@ function renderList() {
     $('#list').innerHTML = endNote + `<div class="empty">${books.length ? (byEnd ? '다 읽은 날짜가 들어간 책이 없어요.' : '이 칸에 담긴 책이 없어요.') : '아직 기록한 책이 없어요.<br>오른쪽 아래 + 버튼으로 책을 검색해 추가해 보세요.'}</div>`;
     return;
   }
+  if (stacked) { $('#list').innerHTML = stackHTML(arr); fillPages(); return; }
   $('#list').innerHTML = endNote + arr.map(b => {
     let mid = '';
     if (b.status === 'reading') {
@@ -418,13 +476,14 @@ function renderList() {
   }).join('');
 }
 $('#tabs').onclick = e => { const f = e.target.closest('button')?.dataset.f; if (f) { filter = f; year = ''; renderList(); } };
+$('#viewSeg').onclick = e => { const v = e.target.closest('button')?.dataset.v; if (!v) return; setSetting('view', v === 'stack' ? v : ''); if (v === 'stack') filter = 'read'; renderList(); };
 $('#year').onchange = () => { year = $('#year').value; if (year) filter = 'read'; renderList(); };   // 전체 탭에서 고르면 읽은 책으로
 $('#sort').onchange = () => { localStorage.setItem(KEY + '.sort', $('#sort').value); renderList(); };
 $('#sort').value = localStorage.getItem(KEY + '.sort') || 'saved';
 $('#list').onclick = e => {
   const cam = e.target.closest('[data-cam]');
   if (cam) { e.stopPropagation(); currentId = cam.dataset.cam; return openQuote(null, true); }
-  const it = e.target.closest('.item'); if (it) openBook(it.dataset.id);
+  const it = e.target.closest('.item, .spine'); if (it) openBook(it.dataset.id);
 };
 
 /* ---------- 화면 전환 (휴대폰 뒤로 가기 지원) ---------- */
@@ -1010,7 +1069,7 @@ function normalizeNl(d) {
     isbn, cover: (d.TITLE_URL || '').replace(/^http:/, 'https:'), lang: 'ko',
     title: (d.TITLE || '').split(/(?<!\d)\s*:(?!\d)/)[0].trim(),
     authors: normalizeD4l({ authors: d.AUTHOR || '' }).authors, publisher: d.PUBLISHER || '',
-    published: /^\d{6}/.test(date) ? `${date.slice(0, 4)}년 ${+date.slice(4, 6)}월` : '', pageCount: 0,
+    published: /^\d{6}/.test(date) ? `${date.slice(0, 4)}년 ${+date.slice(4, 6)}월` : '', pageCount: Math.max(0, ...(String(d.PAGE || '').match(/\d+/g) || []).map(Number).filter(n => n >= 10 && n <= 3000)),
     // 책 소개·목차 파일은 글(.txt)일 때만 (가끔 그림 파일)
     nlIntro: /\.txt$/i.test(d.BOOK_INTRODUCTION_URL || '') ? d.BOOK_INTRODUCTION_URL : '', nlToc: /\.txt$/i.test(d.BOOK_TB_CNT_URL || '') ? d.BOOK_TB_CNT_URL : '',
   };
@@ -1272,6 +1331,7 @@ function renderBook() {
     <div class="row"><label>시작한 날</label><input type="date" id="dStart" value="${b.start || ''}"></div>
     <div class="row"><label>다 읽은 날</label><input type="date" id="dEnd" value="${b.end || ''}"></div>` : ''}
     ${b.status === 'reading' ? `<div class="row"><label>읽은 쪽</label><input type="number" id="dCur" min="0" value="${b.currentPage || 0}"> / <input type="number" id="dTotal" min="0" value="${b.pageCount || ''}" placeholder="전체"> 쪽</div>` : ''}
+    ${b.status === 'read' ? `<div class="row"><label>전체 쪽수</label><input type="number" id="dTotal" min="0" value="${b.pageCount || ''}" placeholder="모름"> 쪽</div>` : ''}
     ${b.status === 'read' ? `<div class="row"><label>별점</label>${starsHTML(b.rating, true)}<span class="hint" id="rateVal">${b.rating || 0}점</span></div>` : ''}
     <div class="ownseg" id="ownSeg">
       <button data-own="wish" class="${b.own === 'wish' ? 'on' : ''}">🛒 소장할 책</button>
